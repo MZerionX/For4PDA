@@ -44,7 +44,7 @@ public struct QMSFeature: Reducer, Sendable {
         case partnerActivityTimeout
     }
     
-    public enum PartnerActivity: Equatable {
+    public enum PartnerActivity: Equatable, Sendable {
         case typing
         case uploading
     }
