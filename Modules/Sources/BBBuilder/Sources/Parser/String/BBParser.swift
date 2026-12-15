@@ -38,7 +38,7 @@ public struct BBParser {
                 return [containerNode]
                 
             case let .text(text):
-                elements.append(.text(text))
+                elements.append(contentsOf: splitSmiles(text))
                 
             default:
                 elements.append(.text(token.description))
@@ -74,5 +74,39 @@ public struct BBParser {
         }
         
         return BBNode(tag: tag, attribute: attribute, children: newElements)
+    }
+    
+    private func splitSmiles(_ text: String) -> [BBNode] {
+        var nodes: [BBNode] = []
+        var textStart = text.startIndex
+        var scanIndex = text.startIndex
+        
+        while scanIndex < text.endIndex {
+            if let (smile, smileEnd) = Self.matchSmile(in: text, at: scanIndex) {
+                if textStart < scanIndex {
+                    nodes.append(.text(String(text[textStart..<scanIndex])))
+                }
+                nodes.append(.smile(smile.code))
+                scanIndex = smileEnd
+                textStart = smileEnd
+            } else {
+                scanIndex = text.index(after: scanIndex)
+            }
+        }
+        
+        if textStart < text.endIndex {
+            nodes.append(.text(String(text[textStart...])))
+        }
+        return nodes.isEmpty ? [.text(text)] : nodes
+    }
+    
+    private static func matchSmile(in text: String, at index: String.Index) -> (BBSmile, String.Index)? {
+        for smile in BBSmile.list {
+            guard let end = text.index(index, offsetBy: smile.code.count, limitedBy: text.endIndex) else { continue }
+            if text[index..<end] == smile.code {
+                return (smile, end)
+            }
+        }
+        return nil
     }
 }
