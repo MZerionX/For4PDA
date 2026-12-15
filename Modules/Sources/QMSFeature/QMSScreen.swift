@@ -399,6 +399,13 @@ public struct QMSScreen: View {
 
     private func InputView() -> some View {
         VStack(spacing: 8) {
+            if let activity = store.partnerActivity {
+                QMSPartnerActivityView(activity: activity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 4)
+                    .transition(.opacity)
+            }
+            
             UploadBoxView(
                 store: store.scope(\.upload, action: \.upload),
                 usesExternalFileImporter: true
@@ -472,7 +479,31 @@ public struct QMSScreen: View {
         .animation(.default, value: store.isSending)
         .animation(.default, value: store.canSendMessage)
         .animation(.default, value: store.draftText)
+        .animation(.default, value: store.partnerActivity)
         .bind($store.focus, to: $focusedInput)
+    }
+}
+
+private struct QMSPartnerActivityView: View {
+    let activity: QMSFeature.PartnerActivity
+    
+    private var baseText: String {
+        switch activity {
+        case .typing:
+            return String(localized: "qms.partner.typing", bundle: .module)
+        case .uploading:
+            return String(localized: "qms.partner.uploading", bundle: .module)
+        }
+    }
+    
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.4)) { context in
+            let dots = Int(context.date.timeIntervalSinceReferenceDate / 0.4) % 3 + 1
+            Text(baseText + String(repeating: ".", count: dots))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityLabel(Text(baseText))
     }
 }
 
