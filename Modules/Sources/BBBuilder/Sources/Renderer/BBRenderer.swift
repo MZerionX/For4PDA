@@ -40,12 +40,16 @@ public final class BBRenderer {
                 }
             }
 
-            resultNodes.append(
-                element.render(
-                    withAttributes: baseAttributes,
-                    shouldDecodeHTMLEntities: !isInsideCodeBlock
+            if case let .smile(code) = element, isInsideCodeBlock {
+                resultNodes.append(.text(NSAttributedString(string: code, attributes: baseAttributes)))
+            } else {
+                resultNodes.append(
+                    element.render(
+                        withAttributes: baseAttributes,
+                        shouldDecodeHTMLEntities: !isInsideCodeBlock
+                    )
                 )
-            )
+            }
 
             if case let .text(text) = element {
                 if text.isOpeningCodeTag {
@@ -679,6 +683,20 @@ public extension Array where Element == BBContainerNode {
                     result.append(string)
                 }
                 result.append(NSAttributedString(string: "[/code]"))
+                
+            case .smile(let rawCode):
+                let code = rawCode.string
+                let smile = BBSmile.list.first { $0.code == code } ?? BBSmile.list.first { $0.resourceName == code }
+                if let smile, let image = UIImage(assetName: "Smiles/" + smile.resourceName) {
+                    let attachment = AsyncTextAttachment(
+                        image: image,
+                        displaySize: CGSize(width: smile.width, height: smile.height)
+                    )
+                    attachment.displaySizeTextStyle = .callout
+                    result.append(NSAttributedString(attachment: attachment))
+                } else {
+                    result.append(NSAttributedString(string: code, attributes: BBRenderer.defaultAttributes))
+                }
                 
             default:
                 break
