@@ -41,6 +41,12 @@ public struct QMSFeature: Reducer, Sendable {
 
     private enum CancelID: Hashable {
         case deleteConfirmationDelay
+        case partnerActivityTimeout
+    }
+    
+    public enum PartnerActivity: Equatable {
+        case typing
+        case uploading
     }
     
     // MARK: - State
@@ -75,6 +81,8 @@ public struct QMSFeature: Reducer, Sendable {
         var isLoadingMore = false
         var isSending = false
         var isUploading = false
+        var partnerActivity: PartnerActivity?
+        var lastTypingPushDate: Date?
         
         var draftText = ""
         var draftSnapshot = ""
@@ -160,6 +168,8 @@ public struct QMSFeature: Reducer, Sendable {
             case imageFilesPrepared(Result<[URL], any Error>)
             case messageSent([Int])
             case messageSendError(any Error)
+            case partnerActivityReceived(PartnerActivity)
+            case partnerActivityCleared
         }
         
         case delegate(Delegate)
@@ -212,7 +222,10 @@ public struct QMSFeature: Reducer, Sendable {
                     },
                     .run { [chatId = state.chatId] send in
                         for await notification in notificationsClient.eventPublisher().values {
-                            if case let .qms(id) = notification, chatId == id {
+                            if case let .qmsActivity(id, status) = notification, chatId == id {
+                                await send(.internal(.partnerActivityReceived(status == 1 ? .uploading : .typing)))
+                            } else if case let .qms(id) = notification, chatId == id {
+                                await send(.internal(.partnerActivityCleared))
                                 await send(.internal(.loadChat))
                             }
                         }
@@ -652,6 +665,27 @@ public struct QMSFeature: Reducer, Sendable {
                 }
                 return .none
 
+            case let .internal(.partnerActivityReceived(activity)):
+                state.partnerActivity = activity
+                return .run { send in
+                    try? await Task.sleep(for: .seconds(6))
+                    await send(.internal(.partnerActivityCleared))
+                }
+                .cancellable(id: CancelID.partnerActivityTimeout, cancelInFlight: true)
+                
+            case .internal(.partnerActivityCleared):
+                state.partnerActivity = nil
+                return .cancel(id: CancelID.partnerActivityTimeout)
+                
+            case .binding(\.draftText):
+                guard !state.draftText.isEmpty, let partnerId = state.chat?.partnerId else { return .none }
+                let now = Date.now
+                if let last = state.lastTypingPushDate, now.timeIntervalSince(last) < 2 { return .none }
+                state.lastTypingPushDate = now
+                return .run { [dialogId = state.chatId] _ in
+                    try? await qmsClient.pushEvent(opponentId: partnerId, dialogId: dialogId, statusCode: 0)
+                }
+                
             case .binding:
                 return .none
             }
