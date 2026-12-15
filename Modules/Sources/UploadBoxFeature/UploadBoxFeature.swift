@@ -66,7 +66,7 @@ public struct UploadBoxFeature: Reducer, Sendable {
         public var files: [UploadBoxFile]
         
         var uploadQueue: [UploadBoxFile.FileSource] = []
-        public var isAnyFileUploading = false
+        var isAnyFileUploading = false
         
         public var filesCount: Int {
             return files.count
@@ -328,6 +328,7 @@ public struct UploadBoxFeature: Reducer, Sendable {
                 
                 guard let ext = fileExtension, !ext.isEmpty, fileExtensionAllowed(ext, state.allowedExtensions) else {
                     return .run { send in
+                        await send(.delegate(.someFileUploading))
                         await send(.view(.fileUploadCanceled(nil, .badExtension)))
                         await send(.internal(.startNextUpload))
                     }
@@ -341,7 +342,10 @@ public struct UploadBoxFeature: Reducer, Sendable {
                 )
                 state.files.append(file)
                 
-                return .send(.internal(.uploadFile(file, url)))
+                return .merge([
+                    .send(.delegate(.someFileUploading)),
+                    .send(.internal(.uploadFile(file, url)))
+                ])
                 
             case let .internal(.uploadFile(file, url)):
                 state.isAnyFileUploading = true

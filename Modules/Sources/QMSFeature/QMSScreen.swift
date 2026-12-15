@@ -424,7 +424,7 @@ public struct QMSScreen: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("qms.attachments.add", bundle: .module))
-                .disabled(store.isSending || store.upload.isAnyFileUploading)
+                .disabled(store.isSending || store.isUploading)
 
                 Field(
                     content: $store.draftText,
