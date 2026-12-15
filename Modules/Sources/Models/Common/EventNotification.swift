@@ -10,6 +10,7 @@ public struct EventNotification {
     public let category: Category
     public let flag: Int
     public let timestamp: Int
+    public let status: Int?
     
     public enum Category: String {
         case qms = "q"
@@ -25,11 +26,13 @@ public struct EventNotification {
         id: Int,
         category: Category,
         flag: Int,
-        timestamp: Int
+        timestamp: Int,
+        status: Int? = nil
     ) {
         self.id = id
         self.category = category
         self.flag = flag
         self.timestamp = timestamp
+        self.status = status
     }
 }
