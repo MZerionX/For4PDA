@@ -40,12 +40,16 @@ public final class BBRenderer {
                 }
             }
 
-            resultNodes.append(
-                element.render(
-                    withAttributes: baseAttributes,
-                    shouldDecodeHTMLEntities: !isInsideCodeBlock
+            if case let .smile(code) = element, isInsideCodeBlock {
+                resultNodes.append(.text(NSAttributedString(string: code, attributes: baseAttributes)))
+            } else {
+                resultNodes.append(
+                    element.render(
+                        withAttributes: baseAttributes,
+                        shouldDecodeHTMLEntities: !isInsideCodeBlock
+                    )
                 )
-            )
+            }
 
             if case let .text(text) = element {
                 if text.isOpeningCodeTag {
@@ -682,6 +686,32 @@ public extension Array where Element == BBContainerNode {
                     result.append(string)
                 }
                 result.append(NSAttributedString(string: "[/code]"))
+                
+            case .smile(let rawCode):
+                let code = rawCode.string
+                let smile = BBSmile.list.first { $0.code == code } ?? BBSmile.list.first { $0.resourceName == code }
+                if let smile, let image = UIImage(assetName: "Smiles/" + smile.resourceName) {
+                    let displaySize = CGSize(width: smile.width, height: smile.height)
+                    let attachment: AsyncTextAttachment
+                    if let animationURL = smile.animationURL {
+                        let animationSize = if let width = smile.animatedWidth,
+                                               let height = smile.animatedHeight,
+                                               width > 0, height > 0 {
+                            CGSize(width: width, height: height)
+                        } else {
+                            displaySize
+                        }
+                        attachment = SmileAttachment(poster: image, displaySize: animationSize, animationURL: animationURL)
+                    } else {
+                        attachment = AsyncTextAttachment(image: image, displaySize: displaySize)
+                    }
+                    attachment.displaySizeTextStyle = .callout
+                    attachment.centersOnText = false
+                    attachment.copyText = smile.code
+                    result.append(NSAttributedString(attachment: attachment))
+                } else {
+                    result.append(NSAttributedString(string: code, attributes: BBRenderer.defaultAttributes))
+                }
                 
             default:
                 break
