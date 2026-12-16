@@ -1,0 +1,442 @@
+# Ускоренная сборка неподписанного .ipa (ForPDA) с выбором раннера и ветки.
+#
+# Куда положить: .github/workflows/build-ipa-fast.yaml
+# ВАЖНО: кнопка "Run workflow" появляется только для файлов, которые лежат
+# в ветке по умолчанию (сейчас это develop). Собираемую ветку задаёт поле
+# "Ветка для сборки", а не стандартный список "Use workflow from".
+#
+# За счёт чего быстрее:
+#   1. Кэш компиляции Xcode 26+ (CAS). Он адресуется по содержимому, поэтому
+#      переживает свежий checkout: внешние зависимости (TCA, swift-syntax,
+#      Sentry, Nuke ...) и нетронутые модули не компилируются повторно.
+#   2. Кэш SPM-репозиториев (Tuist/.build) — без повторного клонирования.
+#   3. Ставится только бинарник Tuist (без mise, Ruby, Fastlane, SwiftLint).
+#   4. Не генерируется dSYM, .ipa выгружается без повторного сжатия.
+# Первый запуск "холодный" — он только наполняет кэш. Выигрыш виден со второго.
+
+name: Build IPA (fast, unsigned)
+run-name: "IPA · ${{ inputs.ref || inputs.branch }} · ${{ inputs.runner }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Раннер (варианты -xlarge платные, но с большим числом ядер)"
+        type: choice
+        default: xcode-27
+        options:
+          - xcode-27
+          - macos-26
+          - macos-15
+          - xcode-27-xlarge
+          - macos-26-xlarge
+          - macos-15-xlarge
+      branch:
+        description: "Ветка для сборки"
+        type: choice
+        default: test2
+        options:
+          - test2
+          - test
+          - develop
+          - main
+          - drop-ios-16
+          - feat/qms-typing-indicator
+          - feature/hide-hat
+          - feature/ipad-support
+          - feature/post-signature
+          - fix/qms-upload-state-delegate
+          - fixes/perfectionism
+          - slack-design
+          - tca-1.25
+      ref:
+        description: "Другая ветка / тег / SHA (если заполнено — заменяет выбор выше)"
+        type: string
+        required: false
+        default: ""
+      xcode:
+        description: "Версия Xcode, например 27.0 (пусто — самая новая стабильная на раннере)"
+        type: string
+        required: false
+        default: ""
+      cache:
+        description: "Кэш: enabled — использовать, reset — удалить и собрать с нуля, disabled — без кэша компиляции"
+        type: choice
+        default: enabled
+        options:
+          - enabled
+          - reset
+          - disabled
+
+concurrency:
+  group: ipa-fast-${{ inputs.ref || inputs.branch }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  actions: write # нужно только для удаления устаревших записей кэша
+
+env:
+  BUILD_REF: ${{ inputs.ref || inputs.branch }}
+  CACHE_MODE: ${{ inputs.cache }}
+  SCHEME: ForPDA
+  WORKSPACE: ForPDA.xcworkspace
+  CONFIGURATION: Release
+  DERIVED_DATA: build/DerivedData
+  # Xcode хранит кэш компиляции в <derivedDataPath>/CompilationCache.noindex
+  CAS_DIR: build/DerivedData/CompilationCache.noindex
+  # Если восстановленный кэш компиляции больше этого размера — начинаем заново
+  CAS_MAX_MB: "5000"
+  # Версия Tuist берётся из mise.toml собираемой ветки; это запасное значение
+  TUIST_FALLBACK_VERSION: "4.218.9"
+
+jobs:
+  build:
+    name: "IPA (${{ inputs.ref || inputs.branch }})"
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || inputs.branch }}
+          # Полная история нужна для номера сборки (число коммитов, как в Fastfile)
+          fetch-depth: 0
+
+      - name: Выбрать Xcode
+        env:
+          XCODE_INPUT: ${{ inputs.xcode }}
+        run: |
+          set -euo pipefail
+          if [ -n "$XCODE_INPUT" ]; then
+            XCODE_APP="/Applications/Xcode_${XCODE_INPUT}.app"
+            if [ ! -d "$XCODE_APP" ]; then
+              echo "::error::Xcode ${XCODE_INPUT} не установлен на этом раннере"
+              ls -d /Applications/Xcode_*.app || true
+              exit 1
+            fi
+          else
+            XCODE_APP=$(printf '%s\n' /Applications/Xcode_*.app \
+              | grep -viE 'beta|candidate|_rc' | sort -V | tail -n 1 || true)
+          fi
+          if [ -d "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP"
+          else
+            echo "::warning::Не нашёл /Applications/Xcode_*.app — остаётся Xcode по умолчанию"
+          fi
+          xcodebuild -version
+          {
+            echo "XCODE_VERSION=$(xcodebuild -version | awk 'NR==1 {print $2}')"
+            echo "XCODE_BUILD=$(xcodebuild -version | awk 'NR==2 {print $3}')"
+          } >> "$GITHUB_ENV"
+
+      - name: Параметры сборки
+        run: |
+          set -euo pipefail
+          VERSION=$(awk -F'=' '/^MARKETING_VERSION/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' Configs/App.xcconfig)
+          BUILD_NUMBER=$(git rev-list --all --count)
+          SHORT_SHA=$(git rev-parse --short=7 HEAD)
+          REF_SLUG=$(printf '%s' "$BUILD_REF" | tr -c 'A-Za-z0-9._-' '-')
+          TUIST_VERSION=$(sed -nE 's/^[[:space:]]*tuist[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' mise.toml 2>/dev/null | head -n 1 || true)
+          TUIST_VERSION=${TUIST_VERSION:-$TUIST_FALLBACK_VERSION}
+          CAS_KEY_PREFIX="ipa-fast-cas-${XCODE_BUILD}-${REF_SLUG}-"
+          {
+            echo "VERSION=$VERSION"
+            echo "BUILD_NUMBER=$BUILD_NUMBER"
+            echo "SHORT_SHA=$SHORT_SHA"
+            echo "REF_SLUG=$REF_SLUG"
+            echo "TUIST_VERSION=$TUIST_VERSION"
+            echo "CAS_KEY_PREFIX=$CAS_KEY_PREFIX"
+            echo "CAS_KEY=${CAS_KEY_PREFIX}${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            echo "IPA_NAME=ForPDA_${VERSION}_${BUILD_NUMBER}_${REF_SLUG}_unsigned.ipa"
+          } >> "$GITHUB_ENV"
+          echo "Собираю ${VERSION} (${BUILD_NUMBER}), ${BUILD_REF} @ ${SHORT_SHA}, Tuist ${TUIST_VERSION}"
+
+      - name: Свободное место на диске
+        run: |
+          FREE_GB=$(df -g "$HOME" | awk 'NR==2 {print $4}')
+          echo "Свободно: ${FREE_GB} ГБ"
+          if [ "${FREE_GB:-0}" -lt 25 ]; then
+            echo "Мало места — удаляю то, что для сборки не нужно"
+            sudo rm -rf "${ANDROID_HOME:-$HOME/Library/Android/sdk}" "$HOME/.dotnet" \
+              "$HOME/Library/Developer/CoreSimulator/Caches" || true
+            df -g "$HOME"
+          fi
+
+      - name: Сбросить сохранённые кэши
+        if: inputs.cache == 'reset'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for PREFIX in ipa-fast-cas- ipa-fast-spm-; do
+            gh cache list --repo "$GITHUB_REPOSITORY" --key "$PREFIX" --limit 100 --json id --jq '.[].id' \
+              | while read -r ID; do
+                  gh cache delete "$ID" --repo "$GITHUB_REPOSITORY" || true
+                done
+          done
+
+      - name: Установить Tuist
+        run: |
+          set -euo pipefail
+          DIR="$RUNNER_TEMP/tuist-cli"
+          BASE="https://github.com/tuist/tuist/releases/download/${TUIST_VERSION}"
+          mkdir -p "$DIR"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/tuist.zip" "$BASE/tuist.zip"
+          if curl -fsSL --retry 2 -o "$RUNNER_TEMP/SHASUMS256.txt" "$BASE/SHASUMS256.txt"; then
+            EXPECTED=$(awk '$2 ~ /(^|\/)tuist\.zip$/ {print $1; exit}' "$RUNNER_TEMP/SHASUMS256.txt")
+            ACTUAL=$(shasum -a 256 "$RUNNER_TEMP/tuist.zip" | awk '{print $1}')
+            if [ -n "$EXPECTED" ] && [ "$EXPECTED" != "$ACTUAL" ]; then
+              echo "::error::Контрольная сумма tuist.zip не совпала (ожидалась $EXPECTED, получена $ACTUAL)"
+              exit 1
+            fi
+          else
+            echo "::warning::SHASUMS256.txt для Tuist ${TUIST_VERSION} не найден — контрольная сумма не проверена"
+          fi
+          unzip -oq "$RUNNER_TEMP/tuist.zip" -d "$DIR"
+          chmod +x "$DIR/tuist"
+          xattr -dr com.apple.quarantine "$DIR" 2>/dev/null || true
+          echo "$DIR" >> "$GITHUB_PATH"
+          "$DIR/tuist" version
+
+      - name: Восстановить кэш SPM
+        id: spm
+        if: inputs.cache != 'reset'
+        uses: actions/cache/restore@v6
+        with:
+          path: Tuist/.build
+          key: ipa-fast-spm-${{ hashFiles('Tuist/Package.resolved', 'Tuist/Package.swift') }}
+          restore-keys: |
+            ipa-fast-spm-
+
+      - name: Восстановить кэш компиляции
+        id: cas
+        if: inputs.cache == 'enabled'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CAS_DIR }}
+          key: ${{ env.CAS_KEY }}
+          restore-keys: |
+            ${{ env.CAS_KEY_PREFIX }}
+            ipa-fast-cas-${{ env.XCODE_BUILD }}-
+
+      - name: Tuist install
+        run: |
+          for ATTEMPT in 1 2 3; do
+            echo "--- попытка ${ATTEMPT} ---"
+            if tuist install; then exit 0; fi
+            sleep 15
+          done
+          echo "::error::tuist install не удался после 3 попыток"
+          exit 1
+
+      # Сохраняется сразу после install, чтобы кэш не терялся при ошибке компиляции
+      - name: Сохранить кэш SPM
+        if: steps.spm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: Tuist/.build
+          key: ipa-fast-spm-${{ hashFiles('Tuist/Package.resolved', 'Tuist/Package.swift') }}
+
+      - name: Tuist generate
+        run: TUIST_LINKING=static tuist generate --cache-profile none --no-open
+
+      - name: Archive (без подписи)
+        run: |
+          set -euo pipefail
+          mkdir -p build
+
+          CAS_BEFORE_MB=0
+          if [ -d "$CAS_DIR" ]; then
+            CAS_BEFORE_MB=$(du -sm "$CAS_DIR" | awk '{print $1}')
+            if [ "$CAS_BEFORE_MB" -gt "$CAS_MAX_MB" ]; then
+              echo "Кэш компиляции вырос до ${CAS_BEFORE_MB} МБ — начинаю заново"
+              rm -rf "$CAS_DIR"
+              CAS_BEFORE_MB=0
+            fi
+          fi
+          echo "CAS_BEFORE_MB=$CAS_BEFORE_MB" >> "$GITHUB_ENV"
+
+          # DEBUG_INFORMATION_FORMAT=dwarf: dSYM для тестовой сборки не нужен,
+          # а его генерация занимает время
+          ARGS=(
+            archive
+            -workspace "$WORKSPACE"
+            -scheme "$SCHEME"
+            -configuration "$CONFIGURATION"
+            -destination 'generic/platform=iOS'
+            -archivePath build/ForPDA.xcarchive
+            -derivedDataPath "$DERIVED_DATA"
+            -skipMacroValidation
+            -skipPackagePluginValidation
+            -showBuildTimingSummary
+            "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
+            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_REQUIRED=NO
+            CODE_SIGN_IDENTITY=
+            DEBUG_INFORMATION_FORMAT=dwarf
+            COMPILER_INDEX_STORE_ENABLE=NO
+          )
+          if [ "$CACHE_MODE" != "disabled" ]; then
+            ARGS+=(
+              COMPILATION_CACHE_ENABLE_CACHING=YES
+              COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES
+              "COMPILATION_CACHE_CAS_PATH=$PWD/$CAS_DIR"
+            )
+          fi
+
+          if command -v xcbeautify >/dev/null 2>&1; then
+            FORMATTER=(xcbeautify --renderer github-actions)
+          else
+            FORMATTER=(cat)
+          fi
+
+          START=$(date +%s)
+          set +e
+          xcodebuild "${ARGS[@]}" 2>&1 | tee build/xcodebuild.log | "${FORMATTER[@]}"
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          echo "BUILD_SECONDS=$(( $(date +%s) - START ))" >> "$GITHUB_ENV"
+
+          if [ "$STATUS" -ne 0 ]; then
+            echo "--- ошибки из полного лога (сам лог приложен артефактом) ---"
+            grep -nE '(^|[[:space:]])(fatal )?error:' build/xcodebuild.log | tail -n 60 || true
+          fi
+          exit "$STATUS"
+
+      - name: Статистика кэша компиляции
+        id: cas_stat
+        if: ${{ !cancelled() && inputs.cache != 'disabled' }}
+        run: |
+          HITS=0; MISSES=0; CAS_AFTER_MB=0; SAVE=false
+          if [ ! -f build/xcodebuild.log ]; then
+            echo "До xcodebuild дело не дошло — сохранять нечего"
+            echo "save=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          HITS=$(grep -cE 'replay output file|compile job cache hit' build/xcodebuild.log || true)
+          MISSES=$(grep -cE 'cache miss for' build/xcodebuild.log || true)
+          if [ -d "$CAS_DIR" ]; then
+            CAS_AFTER_MB=$(du -sm "$CAS_DIR" | awk '{print $1}')
+            # Не тратим время на выгрузку, если сборка ничего нового в кэш не добавила
+            if [ "${MISSES:-0}" -gt 0 ] || [ "$CAS_AFTER_MB" != "${CAS_BEFORE_MB:-0}" ]; then
+              SAVE=true
+            fi
+          else
+            echo "::warning::Каталог $CAS_DIR не появился — похоже, этот Xcode не использовал кэш компиляции"
+          fi
+          echo "Записей из кэша: ${HITS}, промахов: ${MISSES}, размер: ${CAS_BEFORE_MB:-0} -> ${CAS_AFTER_MB} МБ, сохранять: ${SAVE}"
+          {
+            echo "CACHE_HITS=$HITS"
+            echo "CACHE_MISSES=$MISSES"
+            echo "CAS_AFTER_MB=$CAS_AFTER_MB"
+          } >> "$GITHUB_ENV"
+          echo "save=$SAVE" >> "$GITHUB_OUTPUT"
+
+      # Кэш адресуется по содержимому, поэтому его безопасно сохранять и после неудачной сборки
+      - name: Сохранить кэш компиляции
+        id: cas_save
+        if: ${{ !cancelled() && steps.cas_stat.outputs.save == 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CAS_DIR }}
+          key: ${{ env.CAS_KEY }}
+
+      - name: Удалить устаревшие записи кэша компиляции
+        if: ${{ !cancelled() && steps.cas_save.outcome == 'success' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LIST=$(gh cache list --repo "$GITHUB_REPOSITORY" --key "$CAS_KEY_PREFIX" --limit 100 \
+            --json id,key --jq '.[] | "\(.id)\t\(.key)"') || exit 0
+          # Старые записи удаляются, только если новая действительно сохранилась
+          FOUND=false
+          while IFS=$'\t' read -r ID KEY; do
+            if [ "$KEY" = "$CAS_KEY" ]; then FOUND=true; fi
+          done <<< "$LIST"
+          if [ "$FOUND" != "true" ]; then
+            echo "Новая запись не найдена — старые не трогаю"
+            exit 0
+          fi
+          while IFS=$'\t' read -r ID KEY; do
+            if [ -n "$ID" ] && [ "$KEY" != "$CAS_KEY" ]; then
+              echo "Удаляю $KEY"
+              gh cache delete "$ID" --repo "$GITHUB_REPOSITORY" || true
+            fi
+          done <<< "$LIST"
+
+      - name: Упаковать в .ipa
+        run: |
+          set -euo pipefail
+          APP=""
+          for CANDIDATE in build/ForPDA.xcarchive/Products/Applications/*.app; do
+            if [ -d "$CANDIDATE" ]; then APP="$CANDIDATE"; break; fi
+          done
+          if [ -z "$APP" ]; then
+            echo "::error::В архиве нет .app"
+            exit 1
+          fi
+          echo "--- расширения ---"
+          ls "$APP/PlugIns" 2>/dev/null || echo "PlugIns отсутствует"
+          mkdir -p out/Payload
+          mv "$APP" out/Payload/
+          (cd out && zip -qry "$IPA_NAME" Payload)
+          ls -lh "out/$IPA_NAME"
+
+      # archive: false — .ipa скачивается как есть, без упаковки в zip
+      - name: Выгрузить .ipa
+        uses: actions/upload-artifact@v7
+        with:
+          path: out/${{ env.IPA_NAME }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Выгрузить полный лог xcodebuild
+        if: ${{ failure() && hashFiles('build/xcodebuild.log') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: xcodebuild-log-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/xcodebuild.log
+          retention-days: 7
+
+      - name: Итог
+        if: ${{ always() }}
+        env:
+          RUNNER_LABEL: ${{ inputs.runner }}
+          JOB_STATUS: ${{ job.status }}
+          SPM_KEY: ${{ steps.spm.outputs.cache-matched-key }}
+          CAS_RESTORED_KEY: ${{ steps.cas.outputs.cache-matched-key }}
+        run: |
+          {
+            echo "### ForPDA ${VERSION:-?} (${BUILD_NUMBER:-?}) — ${JOB_STATUS}"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Ветка / коммит | \`${BUILD_REF}\` @ \`${SHORT_SHA:-?}\` |"
+            echo "| Раннер | \`${RUNNER_LABEL}\` |"
+            echo "| Xcode | ${XCODE_VERSION:-?} (${XCODE_BUILD:-?}) |"
+            echo "| Tuist | ${TUIST_VERSION:-?} |"
+            echo "| Режим кэша | ${CACHE_MODE} |"
+            echo "| Кэш SPM | ${SPM_KEY:-не восстановлен} |"
+            echo "| Кэш компиляции | ${CAS_RESTORED_KEY:-не восстановлен} |"
+            echo "| Из кэша / промахов | ${CACHE_HITS:-–} / ${CACHE_MISSES:-–} |"
+            echo "| Размер кэша компиляции | ${CAS_BEFORE_MB:-0} → ${CAS_AFTER_MB:-0} МБ |"
+            echo "| Время xcodebuild | ${BUILD_SECONDS:+${BUILD_SECONDS} с} |"
+            if [ -f "out/${IPA_NAME:-}" ]; then
+              echo "| Файл | ${IPA_NAME} |"
+            fi
+            if [ -f build/xcodebuild.log ]; then
+              echo ""
+              echo "<details><summary>Build Timing Summary</summary>"
+              echo ""
+              echo '```'
+              awk '/^Build Timing Summary/ {on=1} on && n++ < 40' build/xcodebuild.log
+              echo '```'
+              echo "</details>"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
