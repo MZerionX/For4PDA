@@ -97,8 +97,19 @@ public struct QMSListScreen: View {
                         }
                         
                     case .error:
-                        GenericView.GenericError {
-                            send(.tryAgainButtonTapped)
+                        VStack(spacing: 16) {
+                            GenericView.GenericError {
+                                send(.tryAgainButtonTapped)
+                            }
+                            if !store.errorDetails.isEmpty {
+                                Text(store.errorDetails)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(Color(.Labels.teritary))
+                                    .multilineTextAlignment(.leading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 24)
+                                    .textSelection(.enabled)
+                            }
                         }
                     }
 

@@ -27,6 +27,20 @@ public struct QMSClient: Sendable {
     public var addToBlacklist: @Sendable (_ id: Int, _ add: Bool) async throws -> String
 }
 
+public struct QMSLoadDebugError: LocalizedError, Sendable {
+    public let stage: String
+    public let message: String
+    public let responseHead: String?
+    
+    public var errorDescription: String? {
+        var text = "[QMS load] stage=\(stage): \(message)"
+        if let responseHead {
+            text += "\n\n--- response head ---\n\(responseHead)"
+        }
+        return text
+    }
+}
+
 extension QMSClient: DependencyKey {
     
     private static var api: API {
@@ -40,8 +54,21 @@ extension QMSClient: DependencyKey {
         
         return QMSClient(
             loadChatList: {
-                let response = try await api.send(QMSCommand.list)
-                return try await parser.parseQmsList(response)
+                let response: String
+                do {
+                    response = try await api.send(QMSCommand.list)
+                } catch {
+                    throw QMSLoadDebugError(stage: "request", message: String(describing: error), responseHead: nil)
+                }
+                do {
+                    return try await parser.parseQmsList(response)
+                } catch {
+                    throw QMSLoadDebugError(
+                        stage: "parse",
+                        message: String(describing: error),
+                        responseHead: String(response.prefix(1500))
+                    )
+                }
             },
             
             loadUser: { id in

@@ -38,6 +38,7 @@ public struct QMSListFeature: Reducer, Sendable {
         public var qms: QMSList?
         var goTo: Int?
         var expandedGroups: [Bool] = []
+        var errorDetails: String = ""
         var pendingUserLoads: [Int: Int] = [:]
         
         public init(
@@ -238,6 +239,7 @@ public struct QMSListFeature: Reducer, Sendable {
                 // MARK: - Internal
                 
             case .internal(.loadQMS):
+                state.errorDetails = ""
                 return .run { send in
                     let result = await Result { try await qmsClient.loadChatList() }
                     await send(.internal(.qmsLoaded(result)))
@@ -273,6 +275,7 @@ public struct QMSListFeature: Reducer, Sendable {
                     
                     state.qms = qms
                     state.viewState = qms.users.isEmpty ? .empty : .loaded(qms)
+                    state.errorDetails = ""
                     
                     if let goTo = state.goTo, let index = qms.users.firstIndex(where: { $0.id == goTo }) {
                         state.expandedGroups[index] = true
@@ -281,6 +284,7 @@ public struct QMSListFeature: Reducer, Sendable {
                     
                 case let .failure(error):
                     print(error)
+                    state.errorDetails = error.localizedDescription
                     state.viewState = .error
                 }
                 analyticsClient.reportFullyDisplayed()
@@ -312,6 +316,7 @@ public struct QMSListFeature: Reducer, Sendable {
                     
                 case let .failure(error):
                     print(error)
+                    state.errorDetails = error.localizedDescription
                     state.viewState = .error
                 }
                 return .none
