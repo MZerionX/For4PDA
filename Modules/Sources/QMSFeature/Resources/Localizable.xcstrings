@@ -493,38 +493,6 @@
         }
       }
     },
-    "qms.partner.typing" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "typing"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "печатает"
-          }
-        }
-      }
-    },
-    "qms.partner.uploading" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "uploading file"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "загружает файл"
-          }
-        }
-      }
-    },
     "qms.textfield.placeholder" : {
       "localizations" : {
         "en" : {

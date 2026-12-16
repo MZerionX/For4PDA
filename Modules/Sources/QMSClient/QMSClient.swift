@@ -22,7 +22,6 @@ public struct QMSClient: Sendable {
     public var deleteAllChats: @Sendable (_ userId: Int) async throws -> String
     public var deleteChat: @Sendable (_ chatId: Int) async throws -> String
     public var sendMessage: @Sendable (_ chatId: Int, _ message: String, _ attachments: [Int]) async throws -> Void
-    public var pushEvent: @Sendable (_ opponentId: Int, _ dialogId: Int, _ statusCode: Int) async throws -> Void
     public var deleteMessage: @Sendable (_ chatId: Int, _ messageId: Int, _ forAll: Bool) async throws -> String
     public var blacklist: @Sendable () async throws -> String
     public var addToBlacklist: @Sendable (_ id: Int, _ add: Bool) async throws -> String
@@ -76,12 +75,6 @@ extension QMSClient: DependencyKey {
                 )
             },
             
-            pushEvent: { opponentId, dialogId, statusCode in
-                let _ = try await api.send(
-                    QMSCommand.pushEvent(opponentId: opponentId, dialogId: dialogId, statusCode: statusCode)
-                )
-            },
-            
             deleteMessage: { chatId, messageId, forAll in
                 let response = try await api.send(QMSCommand.delete(dialogId: chatId, messageId: messageId, forAll: forAll))
                 return response
@@ -129,7 +122,6 @@ extension QMSClient: DependencyKey {
             sendMessage: { chatId, message, attachments in
                 return try await mock.sendQMSMessage(chatId: chatId, message: message, attachments: attachments)
             },
-            pushEvent: { _, _, _ in },
             deleteMessage: { _, _, _ in
                 return ""
             },
@@ -159,7 +151,6 @@ extension QMSClient: DependencyKey {
             sendMessage: { chatId, message, attachments in
                 return try await mock.sendQMSMessage(chatId: chatId, message: message, attachments: attachments)
             },
-            pushEvent: { _, _, _ in },
             deleteMessage: unimplemented(),
             blacklist: unimplemented(),
             addToBlacklist: unimplemented()
